@@ -59,6 +59,18 @@ fn content_type_for(path: &Path) -> &'static str {
         "webm" => "video/webm",
         "txt" => "text/plain",
         "xml" => "text/xml",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "toml" => "text/plain",
+        "yaml" | "yml" => "application/yaml",
+        // Install scripts served for `curl ... | sh` need a text type so
+        // browsers show them instead of downloading an unknown blob.
+        "sh" => "text/x-shellscript",
+        "ps1" => "text/plain",
+        "map" => "application/json",
+        "avif" => "image/avif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
         _ => "application/octet-stream",
     })
     .unwrap_or("application/octet-stream")
