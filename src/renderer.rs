@@ -265,7 +265,7 @@ impl<'a> Renderer<'a> {
         ];
 
         for &(op_str, op_fn) in operators {
-            if let Some(pos) = condition.find(op_str) {
+            if let Some(pos) = self.find_operator(condition, op_str) {
                 let left = condition[..pos].trim();
                 let right = condition[pos + op_str.len()..].trim();
                 let left_val = self.resolve_value(left);
@@ -281,20 +281,16 @@ impl<'a> Renderer<'a> {
     fn find_operator(&self, condition: &str, op: &str) -> Option<usize> {
         let mut in_quotes = false;
         let mut quote_char = '"';
-        let chars: Vec<char> = condition.chars().collect();
-        let op_chars: Vec<char> = op.chars().collect();
 
-        for i in 0..chars.len() {
-            if !in_quotes && (chars[i] == '"' || chars[i] == '\'') {
+        // byte index, because every caller slices the &str with it
+        for (idx, ch) in condition.char_indices() {
+            if !in_quotes && (ch == '"' || ch == '\'') {
                 in_quotes = true;
-                quote_char = chars[i];
-            } else if in_quotes && chars[i] == quote_char {
+                quote_char = ch;
+            } else if in_quotes && ch == quote_char {
                 in_quotes = false;
-            } else if !in_quotes
-                && i + op_chars.len() <= chars.len()
-                && chars[i..i + op_chars.len()] == op_chars[..]
-            {
-                return Some(i);
+            } else if !in_quotes && condition[idx..].starts_with(op) {
+                return Some(idx);
             }
         }
         None

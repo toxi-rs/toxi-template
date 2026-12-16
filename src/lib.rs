@@ -380,6 +380,23 @@ mod tests {
     }
 
     #[test]
+    fn test_comparison_ignores_operators_inside_quotes() {
+        let tmpl = Template::new("{% if \"1==2\" != label %}yes{% else %}no{% endif %}").unwrap();
+        let mut ctx = Context::new();
+        ctx.set("label", "1==2");
+        assert_eq!(tmpl.render(&ctx).unwrap(), "no");
+    }
+
+    #[test]
+    fn test_condition_with_multibyte_text() {
+        let tmpl = Template::new("{% if name == \"héllo\" and ok %}yes{% else %}no{% endif %}").unwrap();
+        let mut ctx = Context::new();
+        ctx.set("name", "héllo");
+        ctx.set("ok", true);
+        assert_eq!(tmpl.render(&ctx).unwrap(), "yes");
+    }
+
+    #[test]
     fn test_dotted_notation() {
         let tmpl = Template::new("Hello {{ user.name }}!").unwrap();
         let mut ctx = Context::new();
