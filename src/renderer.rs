@@ -2,6 +2,8 @@ use crate::{Context, TemplateNode, TemplateError, Result, filters::Filters, Temp
 use serde_json::Value;
 use std::collections::HashMap;
 
+type CompareFn = fn(&Value, &Value) -> bool;
+
 /// Template renderer
 pub struct Renderer<'a> {
     context: &'a Context,
@@ -253,7 +255,7 @@ impl<'a> Renderer<'a> {
     /// Evaluate comparison expressions (==, !=, >, <, >=, <=)
     fn evaluate_comparison(&self, condition: &str) -> Option<bool> {
         // Try each operator in order (longest first to avoid ambiguity with >= vs >)
-        let operators: &[(&str, fn(&Value, &Value) -> bool)] = &[
+        let operators: &[(&str, CompareFn)] = &[
             ("==", |a: &Value, b: &Value| a == b),
             ("!=", |a: &Value, b: &Value| a != b),
             (">=", |a: &Value, b: &Value| Self::compare_values(a, b) >= 0),
@@ -288,10 +290,11 @@ impl<'a> Renderer<'a> {
                 quote_char = chars[i];
             } else if in_quotes && chars[i] == quote_char {
                 in_quotes = false;
-            } else if !in_quotes && i + op_chars.len() <= chars.len() {
-                if chars[i..i + op_chars.len()] == op_chars[..] {
-                    return Some(i);
-                }
+            } else if !in_quotes
+                && i + op_chars.len() <= chars.len()
+                && chars[i..i + op_chars.len()] == op_chars[..]
+            {
+                return Some(i);
             }
         }
         None

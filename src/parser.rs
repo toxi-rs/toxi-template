@@ -2,6 +2,13 @@ use crate::Result;
 use regex::Regex;
 use std::sync::OnceLock;
 
+// then branch, (condition, body) per elif, else branch
+type IfBranches = (
+    Vec<TemplateNode>,
+    Vec<(String, Vec<TemplateNode>)>,
+    Option<Vec<TemplateNode>>,
+);
+
 fn variable_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -251,7 +258,7 @@ impl Parser {
     }
 
     /// Parse the body of an if block, splitting into then/elif/else branches
-    fn parse_if_body(&self, body: &str) -> Result<(Vec<TemplateNode>, Vec<(String, Vec<TemplateNode>)>, Option<Vec<TemplateNode>>)> {
+    fn parse_if_body(&self, body: &str) -> Result<IfBranches> {
         // Find all {% elif %} and {% else %} positions
         let mut split_points: Vec<(usize, usize, &str)> = Vec::new(); // (start, end, type)
         
