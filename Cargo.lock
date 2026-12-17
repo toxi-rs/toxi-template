@@ -1353,6 +1353,7 @@ dependencies = [
  "cookie",
  "futures-util",
  "http 1.4.0",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-tungstenite",

@@ -111,7 +111,7 @@ impl StaticFiles {
     /// Serve a static file based on the request
     pub async fn serve(&self, req: ToxiRequest) -> Result<ToxiResponse> {
         use hyper::{Response, header};
-        use http_body_util::{Full, BodyExt};
+
         use bytes::Bytes;
         use http::StatusCode;
 
@@ -200,7 +200,7 @@ impl StaticFiles {
                     .status(StatusCode::NOT_FOUND)
                     .header(header::CONTENT_TYPE, "text/plain")
                     .header(header::SERVER, SERVER_HEADER)
-                    .body(Full::new(Bytes::from("404 Not Found")).map_err(|e| match e {}).boxed())
+                    .body(toxi_core::types::Body::from(Bytes::from("404 Not Found")))
                     .map_err(|e| Error::InternalServerError(format!("Failed to build response: {}", e)))?;
                 
                 Ok(ToxiResponse::new(res))
@@ -216,7 +216,7 @@ impl StaticFiles {
 /// Build a 200 response from in-memory bytes.
 fn bytes_response(content: bytes::Bytes, content_type: &'static str) -> Result<ToxiResponse> {
     use hyper::{Response, header};
-    use http_body_util::{Full, BodyExt};
+
     use http::StatusCode;
 
     let res = Response::builder()
@@ -224,7 +224,7 @@ fn bytes_response(content: bytes::Bytes, content_type: &'static str) -> Result<T
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, content.len())
         .header(header::SERVER, SERVER_HEADER)
-        .body(Full::new(content).map_err(|e| match e {}).boxed())
+        .body(toxi_core::types::Body::from(content))
         .map_err(|e| Error::InternalServerError(format!("Failed to build response: {}", e)))?;
 
     Ok(ToxiResponse::new(res))
