@@ -4,6 +4,11 @@ Per-crate history extracted from the monolith changelog
 ([meshackbahati/toxi](https://github.com/meshackbahati/toxi/blob/main/CHANGELOG.md)),
 which remains the full documentation hub.
 
+## 3.2.0 - 2026-12-17
+
+- Fixed two bugs in the `{% if %}` condition parser: `find_operator` counted characters while its callers used the result as a byte offset, so a condition with a non-ASCII character before an `and`/`or` split in the wrong place or panicked; and `evaluate_comparison` used a plain substring search, so an operator inside a string literal was treated as the real one.
+- Static files are served with the content types a Wasm frontend needs, `application/wasm` included.
+
 ## [3.1.2] - 2026-09-28
 
 - **toxi-template** (`3.1.2`): renderer threads one output buffer
