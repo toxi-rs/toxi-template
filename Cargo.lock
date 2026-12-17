@@ -1332,7 +1332,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "toxi-config"
-version = "3.2.0"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b35a35725946a5806df281fcc900ef977afa7f3411884d528592eaa61813f8d2"
 dependencies = [
  "dotenv",
  "notify",
