@@ -1357,6 +1357,7 @@ dependencies = [
  "http 1.4.0",
  "http-body",
  "http-body-util",
+ "httparse",
  "hyper",
  "hyper-tungstenite",
  "hyper-util",
