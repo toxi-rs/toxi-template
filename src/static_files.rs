@@ -2,15 +2,22 @@ use toxi_core::{ToxiRequest, ToxiResponse, Error, Result};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::future::Future;
 use std::pin::Pin;
 
 const SERVER_HEADER: &str = concat!("Toxi/", env!("CARGO_PKG_VERSION"));
 
-/// Files at or below this size are cached in memory. Larger files stream
-/// from disk on every hit so one video cannot evict the working set.
+/// Files at or below this size are eligible for the in-memory cache.
+/// Larger ones are read per request so one video cannot evict the working
+/// set.
 const DEFAULT_MAX_CACHED_FILE_SIZE: u64 = 1024 * 1024;
+
+/// Total the cache may hold across every file. Without a ceiling the cache
+/// kept every distinct file it had ever served, so an app serving user
+/// uploads grew by the size of its upload directory and never gave it back.
+const DEFAULT_CACHE_BUDGET: u64 = 64 * 1024 * 1024;
 
 /// One cached file. `content` clones as an atomic reference count, so
 /// hits never copy bytes. `content_type` is a static table entry.
@@ -20,6 +27,45 @@ struct CachedFile {
     content_type: &'static str,
     len: u64,
     modified: Option<std::time::SystemTime>,
+    /// Bumped on every hit so eviction can drop the coldest entry. Shared
+    /// rather than owned, so a hit can stamp it under the read lock.
+    used: Arc<AtomicU64>,
+}
+
+/// The cached files and what they add up to, behind one lock so the total
+/// cannot drift from the map.
+#[derive(Default)]
+struct Cache {
+    files: HashMap<PathBuf, CachedFile>,
+    bytes: u64,
+}
+
+impl Cache {
+    fn insert(&mut self, path: PathBuf, entry: CachedFile, budget: u64) {
+        if let Some(old) = self.files.remove(&path) {
+            self.bytes = self.bytes.saturating_sub(old.len);
+        }
+        self.bytes = self.bytes.saturating_add(entry.len);
+        self.files.insert(path, entry);
+        self.evict_down_to(budget);
+    }
+
+    /// Drop the coldest entries until the total fits. Linear per eviction,
+    /// which is fine: the map is bounded by the budget and evictions only
+    /// happen when it is full.
+    fn evict_down_to(&mut self, budget: u64) {
+        while self.bytes > budget && !self.files.is_empty() {
+            let coldest = self
+                .files
+                .iter()
+                .min_by_key(|(_, f)| f.used.load(Ordering::Relaxed))
+                .map(|(path, _)| path.clone());
+            let Some(coldest) = coldest else { break };
+            if let Some(dropped) = self.files.remove(&coldest) {
+                self.bytes = self.bytes.saturating_sub(dropped.len);
+            }
+        }
+    }
 }
 
 /// Content type table shared by the disk and cache paths.
@@ -82,7 +128,9 @@ pub struct StaticFiles {
     root: String,
     url_prefix: Option<String>,
     max_cached_file_size: u64,
-    cache: Arc<RwLock<HashMap<PathBuf, CachedFile>>>,
+    cache_budget: u64,
+    cache: Arc<RwLock<Cache>>,
+    clock: Arc<AtomicU64>,
 }
 
 impl StaticFiles {
@@ -96,15 +144,30 @@ impl StaticFiles {
             root: root.into(),
             url_prefix,
             max_cached_file_size: DEFAULT_MAX_CACHED_FILE_SIZE,
-            cache: Arc::new(RwLock::new(HashMap::new())),
+            cache_budget: DEFAULT_CACHE_BUDGET,
+            cache: Arc::new(RwLock::new(Cache::default())),
+            clock: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Total bytes the in-memory cache may hold. 64 MB by default.
+    ///
+    /// Files are still read from disk when they are not cached, so a small
+    /// budget costs throughput, never correctness.
+    pub fn with_cache_budget(mut self, bytes: u64) -> Self {
+        self.cache_budget = bytes;
+        self.cache.write().expect("static cache lock").evict_down_to(bytes);
+        self
     }
 
     /// Cap per-file cache size in bytes. Files above the cap always
     /// stream from disk. Clears the cache since entries may exceed it.
     pub fn with_max_cached_file_size(mut self, bytes: u64) -> Self {
         self.max_cached_file_size = bytes;
-        self.cache.write().expect("static cache lock").clear();
+        let mut cache = self.cache.write().expect("static cache lock");
+        cache.files.clear();
+        cache.bytes = 0;
+        drop(cache);
         self
     }
 
@@ -154,14 +217,15 @@ impl StaticFiles {
             if meta.is_file() && meta.len() <= self.max_cached_file_size {
                 let modified = meta.modified().ok();
                 let hit = {
-                    self.cache
-                        .read()
-                        .expect("static cache lock")
-                        .get(&full_path)
-                        .cloned()
+                    let cache = self.cache.read().expect("static cache lock");
+                    cache.files.get(&full_path).cloned()
                 };
                 if let Some(entry) = hit {
                     if entry.len == meta.len() && entry.modified == modified {
+                        // Stamp the hit so eviction knows this one is warm.
+                        entry
+                            .used
+                            .store(self.clock.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
                         return bytes_response(entry.content, entry.content_type);
                     }
                 }
@@ -180,15 +244,19 @@ impl StaticFiles {
                 if (bytes.len() as u64) <= self.max_cached_file_size {
                     if let Some(meta) = &meta {
                         if meta.is_file() {
-                            self.cache.write().expect("static cache lock").insert(
-                                full_path,
-                                CachedFile {
-                                    content: bytes.clone(),
-                                    content_type,
-                                    len: meta.len(),
-                                    modified: meta.modified().ok(),
-                                },
-                            );
+                            let entry = CachedFile {
+                                content: bytes.clone(),
+                                content_type,
+                                len: meta.len(),
+                                modified: meta.modified().ok(),
+                                used: Arc::new(AtomicU64::new(
+                                    self.clock.fetch_add(1, Ordering::Relaxed),
+                                )),
+                            };
+                            self.cache
+                                .write()
+                                .expect("static cache lock")
+                                .insert(full_path, entry, self.cache_budget);
                         }
                     }
                 }
@@ -277,5 +345,95 @@ mod wasm_tests {
     #[test]
     fn an_unknown_extension_does_not_claim_to_be_html() {
         assert_eq!(content_type_for(Path::new("thing.unknown")), "application/octet-stream");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn req(path: &str) -> ToxiRequest {
+        http::Request::builder()
+            .uri(path)
+            .body(toxi_core::types::Body::empty())
+            .unwrap()
+    }
+
+    /// Serving more distinct files than the budget must not grow without
+    /// bound. Before the budget existed this held every file for ever.
+    #[tokio::test]
+    async fn the_cache_stays_inside_its_budget() {
+        let dir = std::env::temp_dir().join(format!("toxi-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let files = StaticFiles::new(dir.to_string_lossy().to_string(), None)
+            .with_cache_budget(256 * 1024);
+
+        let payload = vec![b'x'; 64 * 1024];
+        for i in 0..40 {
+            let name = format!("f{i}.bin");
+            std::fs::write(dir.join(&name), &payload).unwrap();
+            let res = files.serve(req(&format!("/{name}"))).await.unwrap();
+            assert_eq!(res.status(), http::StatusCode::OK);
+        }
+
+        let held = files.cache.read().unwrap().bytes;
+        assert!(
+            held <= 256 * 1024,
+            "cache holds {held} bytes against a 256 KiB budget"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Eviction must not change what a request answers with.
+    #[tokio::test]
+    async fn an_evicted_file_is_still_served_correctly() {
+        let dir = std::env::temp_dir().join(format!("toxi-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let files = StaticFiles::new(dir.to_string_lossy().to_string(), None)
+            .with_cache_budget(64 * 1024);
+
+        std::fs::write(dir.join("first.txt"), "first contents").unwrap();
+        files.serve(req("/first.txt")).await.unwrap();
+
+        // Push it out with something far larger than the budget allows.
+        for i in 0..8 {
+            let name = format!("big{i}.bin");
+            std::fs::write(dir.join(&name), vec![b'y'; 32 * 1024]).unwrap();
+            files.serve(req(&format!("/{name}"))).await.unwrap();
+        }
+
+        let res = files.serve(req("/first.txt")).await.unwrap();
+        let body = http_body_util::BodyExt::collect(res.into_inner().into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        assert_eq!(&body[..], b"first contents");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file replaced on disk is still picked up, which is what the
+    /// per-request stat is for.
+    #[tokio::test]
+    async fn a_replaced_file_is_not_served_stale() {
+        let dir = std::env::temp_dir().join(format!("toxi-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = StaticFiles::new(dir.to_string_lossy().to_string(), None);
+
+        std::fs::write(dir.join("a.txt"), "before").unwrap();
+        files.serve(req("/a.txt")).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "after!").unwrap();
+
+        let res = files.serve(req("/a.txt")).await.unwrap();
+        let body = http_body_util::BodyExt::collect(res.into_inner().into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        assert_eq!(&body[..], b"after!");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
