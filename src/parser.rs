@@ -45,6 +45,141 @@ fn extends_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"\{%\s*extends\s+"([^"]+)"\s*%\}"#).expect("extends regex"))
 }
 
+fn if_open_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*if\s").expect("if open regex"))
+}
+
+fn endif_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*endif\s*%\}").expect("endif regex"))
+}
+
+fn for_open_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*for\s").expect("for open regex"))
+}
+
+fn endfor_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*endfor\s*%\}").expect("endfor regex"))
+}
+
+fn block_open_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*block\s").expect("block open regex"))
+}
+
+fn endblock_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*endblock\s*%\}").expect("endblock regex"))
+}
+
+fn else_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{%\s*else\s*%\}").expect("else regex"))
+}
+
+/// The close tag matching an open tag already consumed, counting nested
+/// opens on the way. `source` starts just after the open tag; the result is
+/// the byte offset of the close tag and its length.
+///
+/// Taking the first close tag instead, which is what this used to do, ended
+/// an outer block at an inner block's close and dropped everything between.
+fn find_matching(source: &str, open: &Regex, close: &Regex) -> Option<(usize, usize)> {
+    let mut depth = 1usize;
+    let mut pos = 0usize;
+
+    while pos <= source.len() {
+        let rest = &source[pos..];
+        let open_at = open.find(rest).map(|m| m.start());
+        let close_at = close.find(rest).map(|m| (m.start(), m.end() - m.start()));
+
+        match (open_at, close_at) {
+            (Some(open_at), Some((close_at, _))) if open_at < close_at => {
+                depth += 1;
+                pos += open_at + 2;
+            }
+            (_, Some((close_at, len))) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((pos + close_at, len));
+                }
+                pos += close_at + len;
+            }
+            (Some(open_at), None) => {
+                depth += 1;
+                pos += open_at + 2;
+            }
+            (None, None) => return None,
+        }
+    }
+
+    None
+}
+
+/// Where this `if` body's own `elif` and `else` are. A nested `if` is
+/// stepped over, so its `else` does not get taken for this one's.
+struct Branch {
+    start: usize,
+    end: usize,
+    /// The condition for an `elif`; `None` marks the `else`.
+    condition: Option<String>,
+}
+
+fn top_level_branches(body: &str) -> Vec<Branch> {
+    let mut found = Vec::new();
+    let mut depth = 0usize;
+    let mut pos = 0usize;
+
+    while pos < body.len() {
+        let rest = &body[pos..];
+        let next = [
+            (if_open_regex().find(rest), 0u8),
+            (endif_regex().find(rest), 1),
+            (elif_regex().find(rest), 2),
+            (else_regex().find(rest), 3),
+        ]
+        .into_iter()
+        .filter_map(|(m, kind)| m.map(|m| (m.start(), m.end() - m.start(), kind)))
+        .min_by_key(|(start, _, _)| *start);
+
+        let Some((start, len, kind)) = next else {
+            break;
+        };
+        let at = pos + start;
+
+        match kind {
+            0 => {
+                depth += 1;
+                pos = at + 2;
+            }
+            1 => {
+                depth = depth.saturating_sub(1);
+                pos = at + len;
+            }
+            2 | 3 if depth == 0 => {
+                let condition = if kind == 2 {
+                    elif_regex()
+                        .captures(&body[at..])
+                        .map(|cap| cap[1].to_string())
+                } else {
+                    None
+                };
+                found.push(Branch { start: at, end: at + len, condition });
+                pos = at + len;
+            }
+            _ => pos = at + len,
+        }
+    }
+
+    found
+}
+
+fn starts_with_tag(source: &str, re: &Regex) -> bool {
+    re.find(source).is_some_and(|m| m.start() == 0)
+}
+
 fn include_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#"\{%\s*include\s+(?:"([^"]+)"|([a-zA-Z0-9_.]+))\s*%\}"#).expect("include regex"))
@@ -146,28 +281,21 @@ impl Parser {
     }
 
     fn parse_control(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
-        // {% if condition %}
-        if source.starts_with("{% if ") {
+        // Matching on "{% if " meant a tag written without the spaces was
+        // not a tag at all, and came out in the page as text.
+        if starts_with_tag(source, if_open_regex()) {
             return self.parse_if(source);
         }
-
-        // {% for item in iterable %}
-        if source.starts_with("{% for ") {
+        if starts_with_tag(source, for_open_regex()) {
             return self.parse_for(source);
         }
-
-        // {% block name %}
-        if source.starts_with("{% block ") {
+        if starts_with_tag(source, block_open_regex()) {
             return self.parse_block(source);
         }
-
-        // {% extends "template" %}
-        if source.starts_with("{% extends ") {
+        if starts_with_tag(source, extends_regex()) {
             return self.parse_extends(source);
         }
-
-        // {% include "template" %}
-        if source.starts_with("{% include ") {
+        if starts_with_tag(source, include_regex()) {
             return self.parse_include(source);
         }
 
@@ -175,140 +303,53 @@ impl Parser {
     }
 
     fn parse_if(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
-        if let Some(cap) = if_regex().captures(source) {
-            let condition = cap.get(1).unwrap().as_str().to_string();
-            let start_pos = cap.get(0).unwrap().end();
-
-            // Find the matching {% endif %}
-            let endif_pattern = "{% endif %}";
-            
-            if let Some(endif_pos) = source[start_pos..].find(endif_pattern) {
-                let body_source = &source[start_pos..start_pos + endif_pos];
-
-                // Split body by {% elif %} and {% else %}
-                // We need to find all elif/else blocks in order
-                let mut segments: Vec<(&str, &str)> = Vec::new(); // (tag_type, body)
-                let mut current_pos = 0;
-                let mut current_type = "if";
-
-                loop {
-                    // Find next elif or else
-                    let elif_match = elif_regex().find(&body_source[current_pos..]);
-                    let else_match = body_source[current_pos..].find("{% else %}");
-
-                    let next_split = match (elif_match.map(|m| m.start()), else_match) {
-                        (Some(e1), Some(e2)) => Some(std::cmp::min(e1, e2)),
-                        (Some(e1), None) => Some(e1),
-                        (None, Some(e2)) => Some(e2),
-                        (None, None) => None,
-                    };
-
-                    if let Some(split_pos) = next_split {
-                        // Save current segment
-                        let segment_body = &body_source[current_pos..current_pos + split_pos];
-                        segments.push((current_type, segment_body));
-
-                        // Determine what tag we hit
-                        let remaining = &body_source[current_pos + split_pos..];
-                        if remaining.starts_with("{% elif ") {
-                            if let Some(elif_cap) = elif_regex().captures(remaining) {
-                                let elif_condition = elif_cap.get(1).unwrap().as_str().to_string();
-                                let tag_len = elif_cap.get(0).unwrap().end();
-                                current_pos = current_pos + split_pos + tag_len;
-                                // Store the elif condition as the "type" marker
-                                // We'll extract it when processing
-                                segments.push(("elif_cond", ""));  // placeholder
-                                current_type = "elif";
-                                // Actually, let's rethink this approach
-                                // We'll store elif conditions separately
-                                let _ = elif_condition;
-                                continue;
-                            }
-                        } else if remaining.starts_with("{% else %}") {
-                            current_pos = current_pos + split_pos + "{% else %}".len();
-                            current_type = "else";
-                            continue;
-                        }
-                        break;
-                    } else {
-                        // No more splits, rest is the final segment
-                        let segment_body = &body_source[current_pos..];
-                        segments.push((current_type, segment_body));
-                        break;
-                    }
-                }
-
-                // Simpler approach: manually parse if/elif/else/endif
-                // Let me restart with a cleaner algorithm
-                let (then_branch, elif_branches, else_branch) = self.parse_if_body(body_source)?;
-
-                let node = TemplateNode::If {
-                    condition,
-                    then_branch,
-                    elif_branches,
-                    else_branch,
-                };
-
-                let total_len = start_pos + endif_pos + endif_pattern.len();
-                return Ok(Some((node, total_len)));
-            }
+        let Some(cap) = if_regex().captures(source) else {
+            return Ok(None);
+        };
+        let whole = cap.get(0).expect("group 0 always matches");
+        if whole.start() != 0 {
+            return Ok(None);
         }
+        let condition = cap.get(1).expect("if condition group").as_str().to_string();
+        let start_pos = whole.end();
 
-        Ok(None)
+        let Some((endif_at, endif_len)) =
+            find_matching(&source[start_pos..], if_open_regex(), endif_regex())
+        else {
+            return Ok(None);
+        };
+
+        let body_source = &source[start_pos..start_pos + endif_at];
+        let (then_branch, elif_branches, else_branch) = self.parse_if_body(body_source)?;
+
+        let node = TemplateNode::If {
+            condition,
+            then_branch,
+            elif_branches,
+            else_branch,
+        };
+
+        Ok(Some((node, start_pos + endif_at + endif_len)))
     }
 
     /// Parse the body of an if block, splitting into then/elif/else branches
     fn parse_if_body(&self, body: &str) -> Result<IfBranches> {
-        // Find all {% elif %} and {% else %} positions
-        let mut split_points: Vec<(usize, usize, &str)> = Vec::new(); // (start, end, type)
-        
-        // Find all elif matches
-        for cap in elif_regex().captures_iter(body) {
-            let m = cap.get(0).unwrap();
-            split_points.push((m.start(), m.end(), "elif"));
-        }
-        
-        // Find else match
-        if let Some(else_pos) = body.find("{% else %}") {
-            split_points.push((else_pos, else_pos + "{% else %}".len(), "else"));
-        }
-        
-        // Sort by position
-        split_points.sort_by_key(|(start, _, _)| *start);
+        let branches = top_level_branches(body);
 
-        if split_points.is_empty() {
-            // Simple if with no elif or else
-            let parser = Parser::new(body);
-            return Ok((parser.parse()?, Vec::new(), None));
+        if branches.is_empty() {
+            return Ok((Parser::new(body).parse()?, Vec::new(), None));
         }
 
-        // Then branch is everything before the first split point
-        let then_source = &body[..split_points[0].0];
-        let parser = Parser::new(then_source);
-        let then_branch = parser.parse()?;
-
+        let then_branch = Parser::new(&body[..branches[0].start]).parse()?;
         let mut elif_branches = Vec::new();
         let mut else_branch = None;
 
-        for (i, (start, end, tag_type)) in split_points.iter().enumerate() {
-            let next_start = if i + 1 < split_points.len() {
-                split_points[i + 1].0
-            } else {
-                body.len()
-            };
-
-            let branch_body = &body[*end..next_start];
-            let parser = Parser::new(branch_body);
-            let nodes = parser.parse()?;
-
-            if *tag_type == "elif" {
-                // Extract the elif condition from the original source
-                if let Some(cap) = elif_regex().captures(&body[*start..]) {
-                    let condition = cap.get(1).unwrap().as_str().to_string();
-                    elif_branches.push((condition, nodes));
-                }
-            } else if *tag_type == "else" {
-                else_branch = Some(nodes);
+        for (i, branch) in branches.iter().enumerate() {
+            let next = branches.get(i + 1).map_or(body.len(), |b| b.start);
+            let nodes = Parser::new(&body[branch.end..next]).parse()?;
+            match &branch.condition {
+                Some(condition) => elif_branches.push((condition.clone(), nodes)),
+                None => else_branch = Some(nodes),
             }
         }
 
@@ -316,87 +357,54 @@ impl Parser {
     }
 
     fn parse_for(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
-        if let Some(cap) = for_regex().captures(source) {
-            let item = cap.get(1).unwrap().as_str().to_string();
-            let iterable = cap.get(2).unwrap().as_str().to_string();
-            let start_pos = cap.get(0).unwrap().end();
-
-            // Find {% endfor %}
-            let endfor_pattern = "{% endfor %}";
-            if let Some(endfor_pos) = source[start_pos..].find(endfor_pattern) {
-                let body_source = &source[start_pos..start_pos + endfor_pos];
-                let parser = Parser::new(body_source);
-                let body = parser.parse()?;
-
-                let node = TemplateNode::For {
-                    item,
-                    iterable,
-                    body,
-                };
-
-                let total_len = start_pos + endfor_pos + endfor_pattern.len();
-                return Ok(Some((node, total_len)));
-            }
+        let Some(cap) = for_regex().captures(source) else {
+            return Ok(None);
+        };
+        let whole = cap.get(0).expect("group 0 always matches");
+        if whole.start() != 0 {
+            return Ok(None);
         }
+        let item = cap.get(1).expect("loop variable").as_str().to_string();
+        let iterable = cap.get(2).expect("iterable").as_str().to_string();
+        let start_pos = whole.end();
 
-        Ok(None)
+        let Some((endfor_at, endfor_len)) =
+            find_matching(&source[start_pos..], for_open_regex(), endfor_regex())
+        else {
+            return Ok(None);
+        };
+
+        let body = Parser::new(&source[start_pos..start_pos + endfor_at]).parse()?;
+
+        Ok(Some((
+            TemplateNode::For { item, iterable, body },
+            start_pos + endfor_at + endfor_len,
+        )))
     }
 
     fn parse_block(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
-        if let Some(cap) = block_regex().captures(source) {
-            let name = cap.get(1).unwrap().as_str().to_string();
-            let start_pos = cap.get(0).unwrap().end();
-
-            // Find matching {% endblock %}
-            let mut nesting = 1;
-            let mut current_pos = start_pos;
-            
-            while nesting > 0 {
-                 let next_open = source[current_pos..].find("{% block ");
-                 let next_close = source[current_pos..].find("{% endblock %}");
-                 
-                 match (next_open, next_close) {
-                     (Some(open), Some(close)) => {
-                         if open < close {
-                             nesting += 1;
-                             current_pos += open + 9; // length of "{% block "
-                         } else {
-                             nesting -= 1;
-                             if nesting == 0 {
-                                 // Found matching endblock
-                                 let endblock_pos = current_pos + close;
-                                 let body_source = &source[start_pos..endblock_pos];
-                                 let parser = Parser::new(body_source);
-                                 let body = parser.parse()?;
-                                 
-                                 let total_len = endblock_pos + 14; // length of "{% endblock %}"
-                                 return Ok(Some((TemplateNode::Block { name, body }, total_len)));
-                             }
-                             current_pos += close + 14;
-                         }
-                     },
-                     (None, Some(close)) => {
-                         nesting -= 1;
-                         if nesting == 0 {
-                             let endblock_pos = current_pos + close;
-                             let body_source = &source[start_pos..endblock_pos];
-                             let parser = Parser::new(body_source);
-                             let body = parser.parse()?;
-                             let total_len = endblock_pos + 14;
-                             return Ok(Some((TemplateNode::Block { name, body }, total_len)));
-                         }
-                         current_pos += close + 14;
-                     },
-                     (Some(open), None) => {
-                         nesting += 1;
-                         current_pos += open + 9;
-                     },
-                     (None, None) => break,
-                 }
-            }
+        let Some(cap) = block_regex().captures(source) else {
+            return Ok(None);
+        };
+        let whole = cap.get(0).expect("group 0 always matches");
+        if whole.start() != 0 {
+            return Ok(None);
         }
+        let name = cap.get(1).expect("block name").as_str().to_string();
+        let start_pos = whole.end();
 
-        Ok(None)
+        let Some((end_at, end_len)) =
+            find_matching(&source[start_pos..], block_open_regex(), endblock_regex())
+        else {
+            return Ok(None);
+        };
+
+        let body = Parser::new(&source[start_pos..start_pos + end_at]).parse()?;
+
+        Ok(Some((
+            TemplateNode::Block { name, body },
+            start_pos + end_at + end_len,
+        )))
     }
 
     fn parse_extends(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {

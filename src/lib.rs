@@ -438,6 +438,89 @@ mod tests {
     }
 
     // ISSUE 3: comparison operator tests
+
+    fn render(src: &str, pairs: &[(&str, serde_json::Value)]) -> Result<String> {
+        let mut engine = TemplateEngine::new();
+        engine.add_template("t", src)?;
+        let mut ctx = Context::new();
+        for (key, value) in pairs {
+            ctx.set(*key, value.clone());
+        }
+        engine.render("t", &ctx)
+    }
+
+    #[test]
+    fn an_if_inside_an_if_keeps_both() {
+        let out = render(
+            "{% if outer %}A{% if inner %}B{% endif %}C{% endif %}D",
+            &[("outer", serde_json::json!(true)), ("inner", serde_json::json!(true))],
+        )
+        .expect("render");
+        assert_eq!(out, "ABCD");
+    }
+
+    #[test]
+    fn a_nested_if_does_not_end_the_outer_one_early() {
+        let out = render(
+            "{% if outer %}A{% if inner %}B{% endif %}C{% endif %}D",
+            &[("outer", serde_json::json!(true)), ("inner", serde_json::json!(false))],
+        )
+        .expect("render");
+        assert_eq!(out, "ACD");
+    }
+
+    #[test]
+    fn a_nested_else_belongs_to_the_nested_if() {
+        let out = render(
+            "{% if a %}1{% if b %}2{% else %}3{% endif %}4{% else %}5{% endif %}",
+            &[("a", serde_json::json!(true)), ("b", serde_json::json!(false))],
+        )
+        .expect("render");
+        assert_eq!(out, "134");
+    }
+
+    #[test]
+    fn a_for_inside_a_for_runs_both() {
+        let out = render(
+            "{% for r in rows %}[{% for c in cols %}{{ c }}{% endfor %}]{% endfor %}",
+            &[
+                ("rows", serde_json::json!([1, 2])),
+                ("cols", serde_json::json!(["x", "y"])),
+            ],
+        )
+        .expect("render");
+        assert_eq!(out, "[xy][xy]");
+    }
+
+    #[test]
+    fn tags_do_not_need_the_spaces() {
+        let out = render("{%if on%}yes{%endif%}", &[("on", serde_json::json!(true))])
+            .expect("render");
+        assert_eq!(out, "yes");
+        let out = render(
+            "{%for n in ns%}{{ n }}{%endfor%}",
+            &[("ns", serde_json::json!([1, 2]))],
+        )
+        .expect("render");
+        assert_eq!(out, "12");
+    }
+
+    #[test]
+    fn a_block_still_nests() {
+        let mut engine = TemplateEngine::new();
+        engine
+            .add_template("base", "{% block outer %}default{% endblock %}")
+            .expect("base");
+        engine
+            .add_template(
+                "child",
+                r#"{% extends "base" %}{% block outer %}A{% block inner %}B{% endblock %}C{% endblock %}"#,
+            )
+            .expect("child");
+        let out = engine.render("child", &Context::new()).expect("render");
+        assert_eq!(out, "ABC");
+    }
+
     #[test]
     fn test_if_equality_comparison() {
         let mut engine = TemplateEngine::new();
