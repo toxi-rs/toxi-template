@@ -6,6 +6,12 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-18
 
+### Added
+
+- `StaticFiles` serves `ETag`, `Last-Modified`, `Cache-Control` and `Accept-Ranges`, and answers `If-None-Match` and `If-Modified-Since` with 304 and no body. A browser revalidates instead of re-downloading: every asset on every page load before, a conditional request with no body after.
+- Byte ranges. `Range: bytes=0-49` is 206 with a correct `Content-Range`, open-ended and suffix ranges work, a last-byte past the end is clamped, and a range naming nothing inside the file is 416 with `Content-Range: bytes */<len>`. `If-Range` guards the slice, so a client holding a different version gets the whole representation. A malformed `Range` is ignored rather than refused, so a broken proxy cannot turn a working asset into an error.
+- `StaticFiles::with_cache_control`, for assets whose filename carries a content hash and can be given a year.
+
 ### Fixed
 
 - A nested `{% if %}` or `{% for %}` rendered the wrong page, with no error anywhere. Both took the first closing tag rather than the matching one, so an outer block ended at an inner block's `{% endif %}` and everything after it was dropped: `{% if outer %}A{% if inner %}B{% endif %}C{% endif %}D` rendered `AC` instead of `ABCD`, and a table built from two nested loops rendered `[[]` instead of `[xy][xy]`. An `{% else %}` belonging to a nested `if` was also taken for the outer one's. All three now count depth, as `{% block %}` already did.
