@@ -30,7 +30,8 @@ pub mod parser;
 /// Template renderer (evaluates AST with context data).
 pub mod renderer;
 
-/// Built-in template filters (`upper`, `lower`, `date`, `json`, etc.).
+/// Built-in template filters (`upper`, `lower`, `capitalize`, `trim`,
+/// `length`, `reverse`, `truncate`, `slugify`, `title`, `default`).
 pub mod filters;
 
 /// Static file serving utilities.
