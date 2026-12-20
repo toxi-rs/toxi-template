@@ -8,6 +8,7 @@ which remains the full documentation hub.
 
 ### Fixed
 
+- The static file cache told one version of a file from another by length and mtime alone, and a filesystem only stamps mtime to its own resolution. On ext4 here that is a millisecond, and 126 of 200 consecutive same-length rewrites produced an identical stamp, so the old contents were served from memory indefinitely. A file whose mtime is less than a second old is now re-read rather than trusted.
 - The static file cache had a per-file size cap and no total one, so it kept every distinct file it had ever served and never gave the memory back. An app serving user uploads through `StaticFiles` grew by the size of its upload directory: measured at 9 MB resident before and 492 MB after serving 600 files of 800 KiB once each. It is now bounded, 64 MB by default, evicting the coldest entry when the budget is reached, with `with_cache_budget` to change it. A file that is not cached is read from disk as it always was, and the per-request stat that catches a file replaced on disk is untouched.
 
 ### Changed

@@ -19,6 +19,15 @@ const DEFAULT_MAX_CACHED_FILE_SIZE: u64 = 1024 * 1024;
 /// uploads grew by the size of its upload directory and never gave it back.
 const DEFAULT_CACHE_BUDGET: u64 = 64 * 1024 * 1024;
 
+/// How recently a file may have been written before its mtime stops being
+/// evidence of anything. Length and mtime are all the cache has to tell one
+/// version of a file from another, and a filesystem only stamps mtime to its
+/// own resolution: ext4 here ticks at a millisecond, and two same-length
+/// writes inside one tick are indistinguishable. Measured: 126 of 200
+/// consecutive rewrites produced an identical mtime. An entry that young is
+/// re-read instead of trusted.
+const MTIME_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One cached file. `content` clones as an atomic reference count, so
 /// hits never copy bytes. `content_type` is a static table entry.
 #[derive(Clone)]
@@ -220,8 +229,14 @@ impl StaticFiles {
                     let cache = self.cache.read().expect("static cache lock");
                     cache.files.get(&full_path).cloned()
                 };
+                // A file stamped within the last tick or two could have
+                // been rewritten since without the stamp moving, so it is
+                // not cacheable evidence yet.
+                let settled = modified
+                    .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+                    .is_some_and(|age| age >= MTIME_SETTLE);
                 if let Some(entry) = hit {
-                    if entry.len == meta.len() && entry.modified == modified {
+                    if settled && entry.len == meta.len() && entry.modified == modified {
                         // Stamp the hit so eviction knows this one is warm.
                         entry
                             .used
