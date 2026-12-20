@@ -14,6 +14,10 @@ which remains the full documentation hub.
 
 ### Fixed
 
+- `load_dir` keys a template on its path under the directory, extension and all, so `render("dashboard")` could not find the `dashboard.html` it had just loaded. A name with no extension now also matches the `.html` or `.htm` file of that name, and a render that still finds nothing says which names are loaded instead of only the one that is not.
+
+### Fixed
+
 - A nested `{% if %}` or `{% for %}` rendered the wrong page, with no error anywhere. Both took the first closing tag rather than the matching one, so an outer block ended at an inner block's `{% endif %}` and everything after it was dropped: `{% if outer %}A{% if inner %}B{% endif %}C{% endif %}D` rendered `AC` instead of `ABCD`, and a table built from two nested loops rendered `[[]` instead of `[xy][xy]`. An `{% else %}` belonging to a nested `if` was also taken for the outer one's. All three now count depth, as `{% block %}` already did.
 - A tag written without spaces was not a tag. `{%if x%}` was emitted into the page as literal text and `{%endif%}` left the conditional unterminated, so the whole block vanished. Open and close tags both tolerate whitespace now.
 - Dead code in `parse_if`: a loop that built a `segments` vector, commented "Actually, let us rethink this approach" and "Let me restart with a cleaner algorithm", and then threw the result away.

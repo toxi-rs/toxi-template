@@ -227,9 +227,34 @@ impl TemplateEngine {
         Ok(())
     }
 
-    /// Look up a compiled template by name
+    /// Look up a compiled template by name.
+    ///
+    /// `load_dir` keys templates on their path under the directory, which
+    /// includes the extension, so `dashboard` also finds `dashboard.html`.
     pub fn get_template(&self, name: &str) -> Option<&Template> {
-        self.templates.get(name)
+        if let Some(found) = self.templates.get(name) {
+            return Some(found);
+        }
+        if name.contains('.') {
+            return None;
+        }
+        self.templates
+            .get(&format!("{name}.html"))
+            .or_else(|| self.templates.get(&format!("{name}.htm")))
+    }
+
+    /// The names a render can ask for, for an error message worth reading.
+    fn loaded_names(&self) -> String {
+        let mut names: Vec<&str> = self.templates.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        if names.is_empty() {
+            return "none loaded".to_string();
+        }
+        if names.len() > 12 {
+            let shown = names[..12].join(", ");
+            return format!("{shown}, and {} more", names.len() - 12);
+        }
+        names.join(", ")
     }
 
     /// Register a custom template filter.
@@ -249,8 +274,12 @@ impl TemplateEngine {
 
     /// Render a named template with the given context and return the output string
     pub fn render(&self, name: &str, context: &Context) -> Result<String> {
-        let template = self.get_template(name)
-            .ok_or_else(|| TemplateError::RenderError(format!("Template not found: {}", name)))?;
+        let template = self.get_template(name).ok_or_else(|| {
+            TemplateError::RenderError(format!(
+                "Template not found: {name}. Loaded: {}",
+                self.loaded_names()
+            ))
+        })?;
         
         let mut renderer = Renderer::new(context, Some(self));
         renderer.render(template)
