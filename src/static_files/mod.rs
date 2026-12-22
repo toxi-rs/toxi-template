@@ -173,9 +173,12 @@ impl StaticFiles {
     /// change under it. Assets with the content hash in the filename cannot,
     /// so they can be given a year and never asked about again:
     ///
-    /// ```rust,ignore
-    /// StaticFiles::new("dist/assets", Some("/assets".into()))
-    ///     .with_cache_control("public, max-age=31536000, immutable")
+    /// ```rust
+    /// use toxi_template::static_files::StaticFiles;
+    ///
+    /// let files = StaticFiles::new("dist/assets", Some("/assets".into()))
+    ///     .with_cache_control("public, max-age=31536000, immutable");
+    /// # let _ = files;
     /// ```
     pub fn with_cache_control(mut self, value: impl Into<String>) -> Self {
         self.cache_control = Arc::from(value.into().as_str());
@@ -406,9 +409,11 @@ fn build_failed(e: http::Error) -> Error {
 /// under `root`. Mount it at the root, or use [`handler_for`] with a
 /// [`StaticFiles`] that knows its prefix.
 ///
-/// ```rust,ignore
+/// ```rust,no_run
+/// use toxi_core::Router;
 /// use toxi_template::static_handler;
 ///
+/// let mut router = Router::new();
 /// router.get("/*path", static_handler("public"));
 /// ```
 pub fn static_handler(
@@ -423,10 +428,14 @@ pub fn static_handler(
 
 /// The same, for a [`StaticFiles`] you have configured yourself.
 ///
-/// ```rust,ignore
+/// ```rust,no_run
+/// use toxi_core::Router;
+/// use toxi_template::static_files::{handler_for, StaticFiles};
+///
+/// let mut router = Router::new();
 /// router.get(
 ///     "/assets/*path",
-///     toxi_template::static_files::handler_for(
+///     handler_for(
 ///         StaticFiles::new("dist/assets", Some("/assets".into()))
 ///             .with_cache_control("public, max-age=31536000, immutable"),
 ///     ),

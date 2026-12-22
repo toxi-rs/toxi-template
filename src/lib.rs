@@ -1,22 +1,40 @@
 //! # Toxi Template
 //!
-//! Server-side rendering engine for Toxi applications.
+//! Server-side HTML templates with Jinja-style tags, and a static file
+//! handler.
 //!
-//! Provides a template parser, renderer with filters, and static file
-//! serving. Templates use a syntax similar to Jinja2/Tera with
-//! `{% %}` for logic and `{{ }}` for expressions.
+//! `{{ }}` interpolates, `{% %}` is logic. Every interpolated value is
+//! HTML escaped unless you mark it `| safe`.
 //!
-//! ## Quick Start
+//! ```rust
+//! use toxi_template::{Context, Template};
 //!
-//! ```rust,ignore
-//! use toxi_template::{Renderer, StaticFiles};
-//!
-//! let renderer = Renderer::new("./templates");
-//! let html = renderer.render("index.html", &context)?;
-//!
-//! // Serve static files
-//! let static_handler = StaticFiles::new("./public");
+//! let tmpl = Template::new("Hello {{ name }}!").unwrap();
+//! let mut ctx = Context::new();
+//! ctx.set("name", "World");
+//! assert_eq!(tmpl.render(&ctx).unwrap(), "Hello World!");
 //! ```
+//!
+//! For more than one template, and for `{% extends %}` and
+//! `{% include %}`, use an engine. [`TemplateContext`] is the one to put in
+//! router state: it reads the directory on the first render and reuses the
+//! compiled engine after that.
+//!
+//! ```rust,no_run
+//! use toxi_template::{Context, TemplateContext};
+//!
+//! let templates = TemplateContext::new("templates");
+//! let mut ctx = Context::new();
+//! ctx.set("name", "World");
+//! let html = templates.render("index.html", &ctx).unwrap();
+//! # let _ = html;
+//! ```
+//!
+//! A template changed on disk is not picked up until
+//! [`TemplateContext::reload`]. There is no watcher.
+//!
+//! The README has the syntax in full, including what a condition can and
+//! cannot say, and `docs/static-files.md` covers [`StaticFiles`].
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -43,7 +61,22 @@ pub use filters::Filters;
 pub use static_files::{StaticFiles, serve_static, static_handler};
 use toxi_core::types::ToxiResponse;
 
-/// Template context for variable interpolation
+/// The variables a template is rendered against.
+///
+/// Values are stored as JSON, so anything `Serialize` goes in. A name is
+/// looked up by splitting on dots and walking down objects, which is how
+/// `{{ user.email }}` works. Arrays cannot be indexed.
+///
+/// ```rust
+/// use toxi_template::Context;
+///
+/// let mut ctx = Context::new();
+/// ctx.set("user", serde_json::json!({ "email": "a@example.invalid" }));
+/// assert_eq!(
+///     ctx.get("user.email").and_then(|v| v.as_str()),
+///     Some("a@example.invalid")
+/// );
+/// ```
 #[derive(Debug, Clone)]
 pub struct Context {
     data: HashMap<String, Value>,
@@ -111,12 +144,13 @@ impl Default for Context {
  ///
  /// # Example
  ///
- /// ```rust,ignore
+ /// ```rust,no_run
  /// use toxi_template::{Context, TemplateContext};
  ///
  /// let templates = TemplateContext::new("templates");
  /// let ctx = Context::new();
  /// let html = templates.render("index.html", &ctx).unwrap();
+ /// # let _ = html;
  /// ```
 #[derive(Clone)]
 pub struct TemplateContext {
@@ -264,9 +298,16 @@ impl TemplateEngine {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```rust
+    /// use toxi_template::{Context, TemplateEngine};
+    ///
     /// let mut engine = TemplateEngine::new();
     /// engine.register_filter("shout", |s: &str| s.to_uppercase() + "!!!");
+    /// engine.add_template("t", "{{ greeting | shout }}").unwrap();
+    ///
+    /// let mut ctx = Context::new();
+    /// ctx.set("greeting", "hello");
+    /// assert_eq!(engine.render("t", &ctx).unwrap(), "HELLO!!!");
     /// ```
     pub fn register_filter(&mut self, name: impl Into<String>, filter: fn(&str) -> String) {
         self.filters.register(name.into(), filter);
@@ -376,7 +417,11 @@ impl Template {
     }
 }
 
-/// Template errors
+/// What went wrong.
+///
+/// `VariableNotFound` is the one to expect: a name the context does not
+/// carry stops the render rather than rendering as nothing. An `{% if %}`
+/// on the same name is false instead, so guard what might be absent.
 #[derive(Debug, thiserror::Error)]
 pub enum TemplateError {
     #[error("Parse error: {0}")]
@@ -394,6 +439,18 @@ pub enum TemplateError {
 
 /// Convenience alias for template operations that may fail
 pub type Result<T> = std::result::Result<T, TemplateError>;
+
+/// The README and the pages under `docs/` are compiled by
+/// `cargo test --doc`, so an example that stops compiling fails the build
+/// rather than the reader.
+#[cfg(doctest)]
+mod prose {
+    #[doc = include_str!("../README.md")]
+    pub struct Readme;
+
+    #[doc = include_str!("../docs/static-files.md")]
+    pub struct StaticFilesDoc;
+}
 
 #[cfg(test)]
 mod tests {
