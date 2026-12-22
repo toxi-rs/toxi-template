@@ -13,6 +13,19 @@ jobs:
       - uses: moonrepo/setup-rust@v1
         with:
           channel: stable
+
+      # The 4 series is unpublished, so the sibling crates come from git.
+      # This cannot live in the manifest: a path patch is a hard error when
+      # CI checks out one crate on its own, and a git patch in the manifest
+      # would follow the crate to crates.io.
+      - name: Resolve the sibling crates from git
+        run: |
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<'EOF'
+          [patch.crates-io]
+          toxi-config = { git = "https://github.com/toxi-rs/toxi-config.git", branch = "main" }
+          toxi-core = { git = "https://github.com/toxi-rs/toxi-core.git", branch = "main" }
+          EOF
       - name: Check all targets
         run: cargo check --all-targets
       - name: Run tests
