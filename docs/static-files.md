@@ -107,6 +107,34 @@ resolution: ext4 ticks at a millisecond, and two same-length writes inside
 one tick are indistinguishable. An entry whose mtime is less than a second
 old is re-read from disk rather than trusted.
 
+## Precompressed siblings
+
+A build step that writes `app.js.br` and `app.js.gz` beside `app.js` has
+already paid for the compression. `with_precompressed` sends whichever of
+those the client takes:
+
+```rust
+use toxi_template::static_files::StaticFiles;
+
+let files = StaticFiles::new("dist/assets", Some("/assets".into()))
+    .with_precompressed();
+# let _ = files;
+```
+
+Brotli first, then gzip, then the file itself. `Content-Type` still comes
+from the name that was asked for, so `app.js.br` is still javascript, the
+coding goes out in `Content-Encoding`, and every response carries
+`Vary: Accept-Encoding` so a shared cache cannot hand the compressed copy
+to a client that refused it. `q=0` is a refusal however it is spelled, `*`
+stands in for anything, and a named coding beats the wildcard.
+
+Existence decides it. A build that writes a `.br` larger than its source
+has a problem of its own, and stat-ing both files to find out would cost
+every hit a syscall.
+
+Off by default: a directory with no siblings in it would gain a stat per
+request and nothing else.
+
 ## Content types
 
 Chosen from the extension, case insensitively. `html`, `htm`, `css`, `js`,

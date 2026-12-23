@@ -137,6 +137,10 @@ fn content_type_for(path: &Path) -> &'static str {
     .unwrap_or("application/octet-stream")
 }
 
+#[cfg(test)]
+#[path = "precompressed_tests.rs"]
+mod precompressed_tests;
+
 /// Configuration for static file serving
 #[derive(Clone)]
 pub struct StaticFiles {
@@ -147,6 +151,7 @@ pub struct StaticFiles {
     cache: Arc<RwLock<Cache>>,
     clock: Arc<AtomicU64>,
     cache_control: Arc<str>,
+    precompressed: bool,
 }
 
 impl StaticFiles {
@@ -164,7 +169,32 @@ impl StaticFiles {
             cache: Arc::new(RwLock::new(Cache::default())),
             clock: Arc::new(AtomicU64::new(0)),
             cache_control: Arc::from(DEFAULT_CACHE_CONTROL),
+            precompressed: false,
         }
+    }
+
+    /// Send `app.js.br` when the client takes brotli and that file is there.
+    ///
+    /// A build step that writes `.br` and `.gz` beside each asset has already
+    /// paid for the compression, so this costs one `stat` and puts a quarter
+    /// of the bytes on the wire. Off by default: a directory without the
+    /// siblings gains a stat per request and nothing else.
+    ///
+    /// The `Content-Type` still comes from the name that was asked for, the
+    /// coding goes out in `Content-Encoding`, and every response carries
+    /// `Vary: Accept-Encoding` so a shared cache cannot hand the compressed
+    /// copy to a client that did not ask for it.
+    ///
+    /// ```rust
+    /// use toxi_template::static_files::StaticFiles;
+    ///
+    /// let files = StaticFiles::new("dist/assets", Some("/assets".into()))
+    ///     .with_precompressed();
+    /// # let _ = files;
+    /// ```
+    pub fn with_precompressed(mut self) -> Self {
+        self.precompressed = true;
+        self
     }
 
     /// The `Cache-Control` served with every file.
@@ -213,9 +243,11 @@ impl StaticFiles {
         use bytes::Bytes;
         use http::StatusCode;
 
-        let request_headers = req.headers().clone();
+        // Borrowed, not cloned: a HeaderMap clone is an allocation and a
+        // copy of every header on a path that otherwise has neither.
+        let request_headers = req.headers();
         let path = req.uri().path();
-        
+
         // Remove prefix if configured
         let file_path = if let Some(prefix) = &self.url_prefix {
             if path.starts_with(prefix) {
@@ -236,19 +268,38 @@ impl StaticFiles {
         }
         
         let full_path = Path::new(&self.root).join(file_path);
-        
-        // Check if path is a directory, if so try index.html
-        let full_path = if full_path.is_dir() {
-            full_path.join("index.html")
-        } else {
-            full_path
-        };
 
         // One stat against a full disk read: serve from memory when the
         // file is cached and unchanged. A concurrent edit changes mtime
         // or length, which fails the check below and re-reads from disk,
         // so stale entries heal on the next hit.
-        let meta = tokio::fs::metadata(&full_path).await.ok();
+        //
+        // Taken with the blocking `std` call rather than `tokio::fs`. This
+        // is a statx against a dentry the last request warmed, a few hundred
+        // nanoseconds, and the hop to the blocking pool and back costs more
+        // than the syscall does. The read below still goes to the pool,
+        // because that one can touch the disk.
+        let mut meta = std::fs::metadata(&full_path).ok();
+
+        // Check if path is a directory, if so try index.html
+        let full_path = if meta.as_ref().is_some_and(|m| m.is_dir()) {
+            let index = full_path.join("index.html");
+            meta = std::fs::metadata(&index).ok();
+            index
+        } else {
+            full_path
+        };
+
+        // The type follows the name that was asked for, so `app.js.br` is
+        // still javascript.
+        let content_type = content_type_for(&full_path);
+
+        // A precompressed sibling is this file with the work already done.
+        let (full_path, meta, encoding) = match self.variant(&full_path, request_headers) {
+            Some((path, variant_meta, coding)) => (path, Some(variant_meta), Some(coding)),
+            None => (full_path, meta, None),
+        };
+
         if let Some(meta) = &meta {
             if meta.is_file() && meta.len() <= self.max_cached_file_size {
                 let modified = meta.modified().ok();
@@ -272,7 +323,8 @@ impl StaticFiles {
                             entry.content,
                             entry.content_type,
                             Validators { len: entry.len, modified: entry.modified },
-                            &request_headers,
+                            request_headers,
+                            encoding,
                         );
                     }
                 }
@@ -282,7 +334,6 @@ impl StaticFiles {
         // Read file asynchronously as bytes
         match tokio::fs::read(&full_path).await {
             Ok(content) => {
-                let content_type = content_type_for(&full_path);
                 let bytes = bytes::Bytes::from(content);
                 // Refresh the cache for small files. The metadata taken
                 // above describes this content unless the file changed
@@ -311,7 +362,7 @@ impl StaticFiles {
                     len: bytes.len() as u64,
                     modified: meta.as_ref().and_then(|m| m.modified().ok()),
                 };
-                self.respond(bytes, content_type, validators, &request_headers)
+                self.respond(bytes, content_type, validators, request_headers, encoding)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Return 404 Not Found
@@ -342,9 +393,27 @@ impl StaticFiles {
         content_type: &'static str,
         validators: Validators,
         request: &http::HeaderMap,
+        encoding: Option<&'static str>,
     ) -> Result<ToxiResponse> {
         use hyper::{Response, header};
         use http::StatusCode;
+
+        // Which representation went out is part of what a shared cache has
+        // to key on, so it is said on the 304 as well as the 200.
+        let vary = |headers: &mut http::HeaderMap| {
+            if self.precompressed {
+                headers.insert(
+                    header::VARY,
+                    http::HeaderValue::from_static("Accept-Encoding"),
+                );
+            }
+            if let Some(coding) = encoding {
+                headers.insert(
+                    header::CONTENT_ENCODING,
+                    http::HeaderValue::from_static(coding),
+                );
+            }
+        };
 
         if caching::is_unchanged(request, &validators) {
             let mut res = Response::builder()
@@ -353,6 +422,7 @@ impl StaticFiles {
                 .body(toxi_core::types::Body::empty())
                 .map_err(build_failed)?;
             validators.apply(res.headers_mut(), &self.cache_control);
+            vary(res.headers_mut());
             return Ok(ToxiResponse::new(res));
         }
 
@@ -388,12 +458,70 @@ impl StaticFiles {
             .body(toxi_core::types::Body::from(body))
             .map_err(build_failed)?;
         validators.apply(res.headers_mut(), &self.cache_control);
+        vary(res.headers_mut());
         if let Some(range) = content_range {
             res.headers_mut().insert(header::CONTENT_RANGE, range);
         }
 
         Ok(ToxiResponse::new(res))
     }
+
+    /// The precompressed sibling to send instead of the file itself.
+    ///
+    /// Existence decides it, the way every other server that does this
+    /// decides it: a build step that writes a `.br` larger than its source
+    /// has a bug of its own, and stat-ing both to find out costs the request
+    /// a syscall on every hit.
+    fn variant(
+        &self,
+        path: &Path,
+        request: &http::HeaderMap,
+    ) -> Option<(PathBuf, std::fs::Metadata, &'static str)> {
+        if !self.precompressed {
+            return None;
+        }
+        let accept = request.get(http::header::ACCEPT_ENCODING)?.to_str().ok()?;
+        for (coding, suffix) in [("br", ".br"), ("gzip", ".gz")] {
+            if !accepts(accept, coding) {
+                continue;
+            }
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            let candidate = PathBuf::from(name);
+            match std::fs::metadata(&candidate) {
+                Ok(meta) if meta.is_file() => return Some((candidate, meta, coding)),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// Whether an `Accept-Encoding` header takes this coding.
+///
+/// Enough of RFC 9110 to be right about the headers browsers send: the name
+/// or `*`, and `q=0` means no however it is spelled.
+fn accepts(header: &str, coding: &str) -> bool {
+    let mut wildcard = None;
+    for part in header.split(',') {
+        let mut fields = part.split(';');
+        let Some(name) = fields.next().map(str::trim) else {
+            continue;
+        };
+        let wanted = !fields.any(|param| {
+            let param = param.trim();
+            param
+                .strip_prefix("q=")
+                .is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q <= 0.0))
+        });
+        if name.eq_ignore_ascii_case(coding) {
+            return wanted;
+        }
+        if name == "*" {
+            wildcard = Some(wanted);
+        }
+    }
+    wildcard.unwrap_or(false)
 }
 
 fn build_failed(e: http::Error) -> Error {
@@ -893,3 +1021,4 @@ mod handler_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
