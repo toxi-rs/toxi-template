@@ -18,6 +18,8 @@ which remains the full documentation hub.
 
 ### Fixed
 
+- An unterminated tag dropped everything from the opening tag to the end of the template, with no error and nothing in the page: `A{% if x %}B` rendered `A`, and `{% for n in ns %}x` rendered nothing at all, so one unclosed tag in a layout served a truncated page. An unclosed `{% if %}`, `{% for %}` or `{% block %}` is now a `ParseError` from `Template::new` naming the tag and the line it was opened on. Braces that open no tag at all, a stray `{% endif %}` among them, render as literal text instead of ending the parse.
+- A `{% for %}` over a value that is not an array rendered nothing and reported nothing. It is now a `RenderError` naming the variable and what it holds.
 - A nested `{% if %}` or `{% for %}` rendered the wrong page, with no error anywhere. Both took the first closing tag rather than the matching one, so an outer block ended at an inner block's `{% endif %}` and everything after it was dropped: `{% if outer %}A{% if inner %}B{% endif %}C{% endif %}D` rendered `AC` instead of `ABCD`, and a table built from two nested loops rendered `[[]` instead of `[xy][xy]`. An `{% else %}` belonging to a nested `if` was also taken for the outer one's. All three now count depth, as `{% block %}` already did.
 - A tag written without spaces was not a tag. `{%if x%}` was emitted into the page as literal text and `{%endif%}` left the conditional unterminated, so the whole block vanished. Open and close tags both tolerate whitespace now.
 - Dead code in `parse_if`: a loop that built a `segments` vector, commented "Actually, let us rethink this approach" and "Let me restart with a cleaner algorithm", and then threw the result away.

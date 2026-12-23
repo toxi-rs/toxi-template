@@ -45,6 +45,8 @@ use std::sync::{Arc, RwLock};
 /// Template parser (compiles template files into AST).
 pub mod parser;
 
+mod tags;
+
 /// Template renderer (evaluates AST with context data).
 pub mod renderer;
 
@@ -422,6 +424,9 @@ impl Template {
 /// `VariableNotFound` is the one to expect: a name the context does not
 /// carry stops the render rather than rendering as nothing. An `{% if %}`
 /// on the same name is false instead, so guard what might be absent.
+///
+/// `ParseError` names a tag that was opened and never closed, and the
+/// line it was opened on.
 #[derive(Debug, thiserror::Error)]
 pub enum TemplateError {
     #[error("Parse error: {0}")]

@@ -180,10 +180,10 @@ The loop variable shadows anything of the same name for the body, and the
 rest of the context is visible. Loops nest, and so do conditionals, in any
 combination.
 
-Only arrays iterate. A name holding an object, a string or a number renders
-nothing at all, silently; a name that is not in the context is
-`VariableNotFound`. There is no `loop.index`, no `{% empty %}` and no
-dictionary iteration.
+Only arrays iterate. A name holding an object, a string or a number is a
+`RenderError` naming it and saying what it holds, and a name that is not in
+the context is `VariableNotFound`. There is no `loop.index`, no
+`{% empty %}` and no dictionary iteration.
 
 ## Filters
 
@@ -442,11 +442,23 @@ macros, no `{% with %}`, no comments tag, no whitespace control, no loop
 variables and no array indexing. A filter is a `fn(&str) -> String` and
 takes no arguments.
 
-Templates are parsed with regular expressions over the source, so an
-unterminated tag is not a parse error. `{% if x %}` with no `{% endif %}`
-matches nothing, and the parser stops there: everything from the opening
-tag to the end of the file is dropped, silently. `"A{% if x %}B"` renders
-as `"A"`. Close your tags, and render a template once before you trust it.
+Templates are parsed with regular expressions over the source, so the
+grammar is the table of tags above and nothing besides. Two things follow
+from that, and neither is silent.
+
+A tag opened and never closed is a parse error, from `Template::new`,
+naming the tag and the line it was opened on:
+
+```rust
+use toxi_template::{Template, TemplateError};
+
+let err = Template::new("A{% if x %}B").unwrap_err();
+assert!(matches!(err, TemplateError::ParseError(_)));
+assert!(err.to_string().contains("line 1"), "{err}");
+```
+
+A `{% %}` that is not one of the tags above, a `{% endif %}` with nothing
+to end included, is literal text and renders as itself.
 
 [Docs](https://rust-toxi.dev/docs/toxi-template) ·
 [Repo](https://github.com/toxi-rs/toxi-template) ·

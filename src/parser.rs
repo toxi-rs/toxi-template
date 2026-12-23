@@ -1,6 +1,6 @@
-use crate::Result;
+use crate::{Result, TemplateError};
+use crate::tags::*;
 use regex::Regex;
-use std::sync::OnceLock;
 
 // then branch, (condition, body) per elif, else branch
 type IfBranches = (
@@ -8,77 +8,6 @@ type IfBranches = (
     Vec<(String, Vec<TemplateNode>)>,
     Option<Vec<TemplateNode>>,
 );
-
-fn variable_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\{\{\s*([a-zA-Z0-9_.]+)((?:\s*\|\s*[a-zA-Z0-9_]+)*)\s*\}\}")
-            .expect("variable regex must compile")
-    })
-}
-
-fn if_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*if\s+(.+?)\s*%\}").expect("if regex"))
-}
-
-fn elif_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*elif\s+(.+?)\s*%\}").expect("elif regex"))
-}
-
-fn for_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\{%\s*for\s+([a-zA-Z0-9_]+)\s+in\s+([a-zA-Z0-9_.]+)\s*%\}")
-            .expect("for regex")
-    })
-}
-
-fn block_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*block\s+([a-zA-Z0-9_]+)\s*%\}").expect("block regex"))
-}
-
-fn extends_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"\{%\s*extends\s+"([^"]+)"\s*%\}"#).expect("extends regex"))
-}
-
-fn if_open_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*if\s").expect("if open regex"))
-}
-
-fn endif_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*endif\s*%\}").expect("endif regex"))
-}
-
-fn for_open_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*for\s").expect("for open regex"))
-}
-
-fn endfor_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*endfor\s*%\}").expect("endfor regex"))
-}
-
-fn block_open_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*block\s").expect("block open regex"))
-}
-
-fn endblock_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*endblock\s*%\}").expect("endblock regex"))
-}
-
-fn else_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{%\s*else\s*%\}").expect("else regex"))
-}
 
 /// The close tag matching an open tag already consumed, counting nested
 /// opens on the way. `source` starts just after the open tag; the result is
@@ -176,15 +105,6 @@ fn top_level_branches(body: &str) -> Vec<Branch> {
     found
 }
 
-fn starts_with_tag(source: &str, re: &Regex) -> bool {
-    re.find(source).is_some_and(|m| m.start() == 0)
-}
-
-fn include_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"\{%\s*include\s+(?:"([^"]+)"|([a-zA-Z0-9_.]+))\s*%\}"#).expect("include regex"))
-}
-
 /// Template AST nodes
 #[derive(Debug, Clone, PartialEq)]
 pub enum TemplateNode {
@@ -205,6 +125,9 @@ pub enum TemplateNode {
 /// Template parser
 pub struct Parser {
     source: String,
+    /// Lines of the whole template before this fragment, so an error
+    /// raised inside a nested body still names the line a reader can find.
+    line_base: usize,
 }
 
 impl Parser {
@@ -212,7 +135,27 @@ impl Parser {
     pub fn new(source: &str) -> Self {
         Self {
             source: source.to_string(),
+            line_base: 0,
         }
+    }
+
+    /// A parser for `text`, which begins at `at` in this one's source.
+    fn fragment(&self, text: &str, at: usize) -> Self {
+        Self {
+            source: text.to_string(),
+            line_base: self.line_at(at) - 1,
+        }
+    }
+
+    fn line_at(&self, at: usize) -> usize {
+        self.line_base + self.source[..at].matches('\n').count() + 1
+    }
+
+    fn unclosed(&self, tag: &str, at: usize) -> TemplateError {
+        TemplateError::ParseError(format!(
+            "unclosed {{% {tag} %}} on line {}: no {{% end{tag} %}} before the end of the template",
+            self.line_at(at)
+        ))
     }
 
     /// Parse the template source into a vector of AST nodes
@@ -225,21 +168,24 @@ impl Parser {
 
         while pos < source.len() {
             // Try to parse template tags
-            if let Some((node, new_pos)) = self.parse_tag(&source[pos..])? {
+            if let Some((node, new_pos)) = self.parse_tag(&source[pos..], pos)? {
                 nodes.push(node);
                 pos += new_pos;
             } else if let Some((text, new_pos)) = self.parse_text(&source[pos..]) {
                 nodes.push(TemplateNode::Text(text));
                 pos += new_pos;
             } else {
-                break;
+                // Braces opening nothing we know. Emitting them as text is
+                // the only option here that does not drop what follows.
+                nodes.push(TemplateNode::Text(source[pos..pos + 2].to_string()));
+                pos += 2;
             }
         }
 
         Ok(nodes)
     }
 
-    fn parse_tag(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
+    fn parse_tag(&self, source: &str, at: usize) -> Result<Option<(TemplateNode, usize)>> {
         // Variable: {{ variable | filter }}
         if source.starts_with("{{") {
             return self.parse_variable(source);
@@ -247,7 +193,7 @@ impl Parser {
 
         // Control structures: {% if %}, {% for %}, {% block %}, {% extends %}, {% include %}
         if source.starts_with("{%") {
-            return self.parse_control(source);
+            return self.parse_control(source, at);
         }
 
         Ok(None)
@@ -280,17 +226,17 @@ impl Parser {
         Ok(None)
     }
 
-    fn parse_control(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
+    fn parse_control(&self, source: &str, at: usize) -> Result<Option<(TemplateNode, usize)>> {
         // Matching on "{% if " meant a tag written without the spaces was
         // not a tag at all, and came out in the page as text.
         if starts_with_tag(source, if_open_regex()) {
-            return self.parse_if(source);
+            return self.parse_if(source, at);
         }
         if starts_with_tag(source, for_open_regex()) {
-            return self.parse_for(source);
+            return self.parse_for(source, at);
         }
         if starts_with_tag(source, block_open_regex()) {
-            return self.parse_block(source);
+            return self.parse_block(source, at);
         }
         if starts_with_tag(source, extends_regex()) {
             return self.parse_extends(source);
@@ -302,7 +248,7 @@ impl Parser {
         Ok(None)
     }
 
-    fn parse_if(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
+    fn parse_if(&self, source: &str, at: usize) -> Result<Option<(TemplateNode, usize)>> {
         let Some(cap) = if_regex().captures(source) else {
             return Ok(None);
         };
@@ -316,11 +262,12 @@ impl Parser {
         let Some((endif_at, endif_len)) =
             find_matching(&source[start_pos..], if_open_regex(), endif_regex())
         else {
-            return Ok(None);
+            return Err(self.unclosed("if", at));
         };
 
         let body_source = &source[start_pos..start_pos + endif_at];
-        let (then_branch, elif_branches, else_branch) = self.parse_if_body(body_source)?;
+        let (then_branch, elif_branches, else_branch) =
+            self.parse_if_body(body_source, at + start_pos)?;
 
         let node = TemplateNode::If {
             condition,
@@ -333,20 +280,24 @@ impl Parser {
     }
 
     /// Parse the body of an if block, splitting into then/elif/else branches
-    fn parse_if_body(&self, body: &str) -> Result<IfBranches> {
+    fn parse_if_body(&self, body: &str, body_at: usize) -> Result<IfBranches> {
         let branches = top_level_branches(body);
 
         if branches.is_empty() {
-            return Ok((Parser::new(body).parse()?, Vec::new(), None));
+            return Ok((self.fragment(body, body_at).parse()?, Vec::new(), None));
         }
 
-        let then_branch = Parser::new(&body[..branches[0].start]).parse()?;
+        let then_branch = self
+            .fragment(&body[..branches[0].start], body_at)
+            .parse()?;
         let mut elif_branches = Vec::new();
         let mut else_branch = None;
 
         for (i, branch) in branches.iter().enumerate() {
             let next = branches.get(i + 1).map_or(body.len(), |b| b.start);
-            let nodes = Parser::new(&body[branch.end..next]).parse()?;
+            let nodes = self
+                .fragment(&body[branch.end..next], body_at + branch.end)
+                .parse()?;
             match &branch.condition {
                 Some(condition) => elif_branches.push((condition.clone(), nodes)),
                 None => else_branch = Some(nodes),
@@ -356,7 +307,7 @@ impl Parser {
         Ok((then_branch, elif_branches, else_branch))
     }
 
-    fn parse_for(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
+    fn parse_for(&self, source: &str, at: usize) -> Result<Option<(TemplateNode, usize)>> {
         let Some(cap) = for_regex().captures(source) else {
             return Ok(None);
         };
@@ -371,10 +322,12 @@ impl Parser {
         let Some((endfor_at, endfor_len)) =
             find_matching(&source[start_pos..], for_open_regex(), endfor_regex())
         else {
-            return Ok(None);
+            return Err(self.unclosed("for", at));
         };
 
-        let body = Parser::new(&source[start_pos..start_pos + endfor_at]).parse()?;
+        let body = self
+            .fragment(&source[start_pos..start_pos + endfor_at], at + start_pos)
+            .parse()?;
 
         Ok(Some((
             TemplateNode::For { item, iterable, body },
@@ -382,7 +335,7 @@ impl Parser {
         )))
     }
 
-    fn parse_block(&self, source: &str) -> Result<Option<(TemplateNode, usize)>> {
+    fn parse_block(&self, source: &str, at: usize) -> Result<Option<(TemplateNode, usize)>> {
         let Some(cap) = block_regex().captures(source) else {
             return Ok(None);
         };
@@ -396,10 +349,12 @@ impl Parser {
         let Some((end_at, end_len)) =
             find_matching(&source[start_pos..], block_open_regex(), endblock_regex())
         else {
-            return Ok(None);
+            return Err(self.unclosed("block", at));
         };
 
-        let body = Parser::new(&source[start_pos..start_pos + end_at]).parse()?;
+        let body = self
+            .fragment(&source[start_pos..start_pos + end_at], at + start_pos)
+            .parse()?;
 
         Ok(Some((
             TemplateNode::Block { name, body },

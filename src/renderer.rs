@@ -200,6 +200,13 @@ impl<'a> Renderer<'a> {
         let array = self.context.get(iterable)
             .ok_or_else(|| TemplateError::VariableNotFound(iterable.to_string()))?;
 
+        if !array.is_array() {
+            return Err(TemplateError::RenderError(format!(
+                "{{% for {item} in {iterable} %}} needs an array, but {iterable} is {}",
+                value_kind(array)
+            )));
+        }
+
         if let Value::Array(items) = array {
             // The loop context is cloned once and reused: each iteration
             // overwrites the same variable key rather than duplicating the
@@ -380,6 +387,17 @@ impl<'a> Renderer<'a> {
             Value::Null => String::new(),
             _ => serde_json::to_string(value).unwrap_or_default(),
         }
+    }
+}
+
+fn value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
     }
 }
 
