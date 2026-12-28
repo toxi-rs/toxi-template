@@ -43,7 +43,7 @@ In an app, load a folder of templates with `TemplateContext` (see
 | `{% extends "base.html" %}` | use another template as the layout |
 | `{% include "part.html" %}` | insert another template |
 
-[docs/syntax.md](docs/syntax.md) has the full syntax: conditions,
+[docs/syntax.md](https://github.com/toxi-rs/toxi-template/blob/main/docs/syntax.md) has the full syntax: conditions,
 truthiness, every filter, and what is not supported.
 
 ## Passing data
@@ -256,7 +256,7 @@ let mut router = Router::new();
 router.get("/*path", static_handler("public"));
 ```
 
-See [docs/static-files.md](docs/static-files.md) for prefixes, cache
+See [docs/static-files.md](https://github.com/toxi-rs/toxi-template/blob/main/docs/static-files.md) for prefixes, cache
 headers and precompressed files.
 
 ## Feature flags

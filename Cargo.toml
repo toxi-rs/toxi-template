@@ -2,6 +2,7 @@
 name = "toxi-template"
 version = "4.0.0"
 edition = "2021"
+rust-version = "1.89"
 authors = ["Meshack Bahati Ouma <bahatikylemeshack@gmail.com>"]
 description = "Template engine for server-side rendering in Toxi"
 license = "MIT OR Apache-2.0"
@@ -10,6 +11,16 @@ homepage = "https://rust-toxi.dev"
 documentation = "https://rust-toxi.dev/docs/toxi-template"
 keywords = ["template", "rendering", "html", "ssr", "web"]
 categories = ["template-engine", "web-programming"]
+readme = "README.md"
+include = [
+    "/src",
+    "/docs",
+    "/tests",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
 
 [dependencies]
 regex = "1.11.3"
@@ -27,3 +38,7 @@ httpdate = "1.0"
 [dev-dependencies]
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "fs", "io-util"] }
 http = "1"
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
