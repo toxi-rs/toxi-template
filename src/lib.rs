@@ -1,10 +1,10 @@
 //! # Toxi Template
 //!
-//! Server-side HTML templates with Jinja-style tags, and a static file
-//! handler.
+//! Server-side HTML templates for Toxi apps, with Jinja-style tags,
+//! layouts and partials, plus a static file handler.
 //!
-//! `{{ }}` interpolates, `{% %}` is logic. Every interpolated value is
-//! HTML escaped unless you mark it `| safe`.
+//! `{{ }}` prints a value and `{% %}` is logic. Printed values are HTML
+//! escaped unless you add `| safe`.
 //!
 //! ```rust
 //! use toxi_template::{Context, Template};
@@ -15,10 +15,10 @@
 //! assert_eq!(tmpl.render(&ctx).unwrap(), "Hello World!");
 //! ```
 //!
-//! For more than one template, and for `{% extends %}` and
-//! `{% include %}`, use an engine. [`TemplateContext`] is the one to put in
-//! router state: it reads the directory on the first render and reuses the
-//! compiled engine after that.
+//! For a folder of templates, and for `{% extends %}` and
+//! `{% include %}`, use [`TemplateContext`] (put it in router state) or
+//! [`TemplateEngine`]. `TemplateContext` loads the folder on the first
+//! render and reuses it after that.
 //!
 //! ```rust,no_run
 //! use toxi_template::{Context, TemplateContext};
@@ -30,11 +30,11 @@
 //! # let _ = html;
 //! ```
 //!
-//! A template changed on disk is not picked up until
-//! [`TemplateContext::reload`]. There is no watcher.
+//! Edited files are picked up when you call [`TemplateContext::reload`].
 //!
-//! The README has the syntax in full, including what a condition can and
-//! cannot say, and `docs/static-files.md` covers [`StaticFiles`].
+//! See the [README](https://github.com/toxi-rs/toxi-template/blob/main/README.md)
+//! for examples, `docs/syntax.md` for the full syntax, and
+//! `docs/static-files.md` for [`StaticFiles`].
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -445,9 +445,7 @@ pub enum TemplateError {
 /// Convenience alias for template operations that may fail
 pub type Result<T> = std::result::Result<T, TemplateError>;
 
-/// The README and the pages under `docs/` are compiled by
-/// `cargo test --doc`, so an example that stops compiling fails the build
-/// rather than the reader.
+/// The README and docs pages are compiled as doctests.
 #[cfg(doctest)]
 mod prose {
     #[doc = include_str!("../README.md")]
@@ -455,6 +453,9 @@ mod prose {
 
     #[doc = include_str!("../docs/static-files.md")]
     pub struct StaticFilesDoc;
+
+    #[doc = include_str!("../docs/syntax.md")]
+    pub struct Syntax;
 }
 
 #[cfg(test)]
