@@ -12,6 +12,8 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-18
 
+Static files with caching headers, 304 answers and byte ranges out of the box.
+
 ### Added
 
 - `StaticFiles` sends `ETag`, `Last-Modified`, `Cache-Control` and `Accept-Ranges`, and answers `If-None-Match` and `If-Modified-Since` with 304.
