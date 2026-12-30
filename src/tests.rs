@@ -287,3 +287,16 @@ fn test_template_context_caches_directory_load() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn default_covers_a_missing_variable() {
+    let tmpl = Template::new("[{{ nope | default }}]").unwrap();
+    assert_eq!(tmpl.render(&Context::new()).unwrap(), "[N/A]");
+
+    // Without it a missing name still stops the render.
+    let strict = Template::new("[{{ nope | upper }}]").unwrap();
+    assert!(matches!(
+        strict.render(&Context::new()),
+        Err(TemplateError::VariableNotFound(_))
+    ));
+}

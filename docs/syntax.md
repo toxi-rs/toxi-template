@@ -53,7 +53,8 @@ assert_eq!(ctx.get("user.email").and_then(|v| v.as_str()), Some("a@example.com")
   variable per key. Anything other than an object gives an empty context.
 - Dots reach into objects: `{{ user.email }}`. Arrays cannot be indexed,
   so `{{ items.0 }}` does not work.
-- A missing variable in `{{ }}` is `TemplateError::VariableNotFound`.
+- A missing variable in `{{ }}` is `TemplateError::VariableNotFound`,
+  unless a `default` filter follows it: `{{ name | default }}` prints `N/A`.
 
 ## Conditions
 
@@ -159,7 +160,7 @@ assert_eq!(tmpl.render(&ctx).unwrap(), "[a][b]");
 | `reverse` | reverse the characters |
 | `truncate` | cut text over 100 characters to 97 plus `...` |
 | `slugify` | lowercase, non-alphanumerics become hyphens |
-| `default` | `N/A` when the value is blank |
+| `default` | `N/A` when the value is blank or missing |
 | `safe`, `raw` | print without HTML escaping |
 
 Filters run left to right on the value as text, so `{{ count | length }}`

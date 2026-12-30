@@ -4,6 +4,12 @@ Per-crate history extracted from the monolith changelog
 ([toxi-rs/toxi-template](https://github.com/toxi-rs/toxi-template/blob/main/CHANGELOG.md)),
 which remains the full documentation hub.
 
+## Unreleased
+
+### Fixed
+
+- `{{ name | default }}` renders `N/A` when `name` is missing from the context, instead of failing with `VariableNotFound`. A missing name without `default` still stops the render.
+
 ## 4.0.0 - 2026-12-18
 
 ### Added

@@ -137,10 +137,13 @@ impl<'a> Renderer<'a> {
     }
 
     fn render_variable(&self, name: &str, filter_names: &[String]) -> Result<String> {
-        let value = self.context.get(name)
-            .ok_or_else(|| TemplateError::VariableNotFound(name.to_string()))?;
-
-        let mut result = self.value_to_string(value);
+        // A `default` in the chain is the template saying the name may be
+        // absent, so a missing one renders as blank and `default` fills it.
+        let mut result = match self.context.get(name) {
+            Some(value) => self.value_to_string(value),
+            None if filter_names.iter().any(|f| f == "default") => String::new(),
+            None => return Err(TemplateError::VariableNotFound(name.to_string())),
+        };
 
         // Check if the `safe` filter is present (skip HTML escaping if so)
         let skip_escape = filter_names.iter().any(|f| f == "safe" || f == "raw");
