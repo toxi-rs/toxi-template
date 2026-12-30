@@ -33,8 +33,8 @@ Static files with caching headers, 304 answers and byte ranges out of the box.
 
 ### Changed
 
-- **Breaking:** a template with an unclosed `{% if %}`, `{% for %}` or `{% block %}` now fails to parse. 3.x rendered it with everything after the tag silently dropped; close the tag.
-- Static files answer a `Range` request with 206 and the requested bytes, and a matching conditional request with 304 and no body, where 3.x sent 200 and the whole file.
+- **Breaking:** a template with an unclosed `{% if %}`, `{% for %}` or `{% block %}` now fails to parse with the tag and line. Close the tag.
+- Static files answer a `Range` request with 206 and the requested bytes, and a matching conditional request with 304 and no body.
 - `static_handler` returns a handler that is `Clone`, so it can be registered on a route.
 - Needs toxi-core 4.
 - The minimum supported Rust version is now 1.89.
